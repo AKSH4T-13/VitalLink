@@ -1,48 +1,21 @@
-import React, { useMemo, useState } from 'react'
+import { useState } from 'react'
+import DoctorSlotFields from '../components/DoctorSlotFields'
 import { createAppointment } from '../api/appointments'
 import { useNavigate } from 'react-router-dom'
 
-function todayISO() {
-  const d = new Date()
-  const yyyy = d.getFullYear()
-  const mm = String(d.getMonth() + 1).padStart(2, '0')
-  const dd = String(d.getDate()).padStart(2, '0')
-  return `${yyyy}-${mm}-${dd}`
-}
-
-const TIME_SLOTS = [
-  '09:00',
-  '09:30',
-  '10:00',
-  '10:30',
-  '11:00',
-  '11:30',
-  '12:00',
-  '14:00',
-  '14:30',
-  '15:00',
-  '15:30',
-  '16:00',
-  '16:30',
-  '17:00',
-]
-
-export default function AppointmentBooking() {
+export default function AppointmentBooking({ patient }) {
   const navigate = useNavigate()
-  const minDate = useMemo(() => todayISO(), [])
 
   const [form, setForm] = useState({
-    full_name: '',
+    full_name: patient.name,
     phone: '',
-    email: '',
+    email: patient.email,
     reason: '',
-    doctor: '',
-    date: '',
-    time: '',
   })
+  const [slot, setSlot] = useState({ doctorId: '', day: '', time: '' })
+  const [refreshKey, setRefreshKey] = useState(0)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(null)
-  const [success, setSuccess] = useState(null)
 
   function update(key, value) {
     setForm((f) => ({ ...f, [key]: value }))
@@ -52,22 +25,20 @@ export default function AppointmentBooking() {
     if (!form.full_name.trim()) return 'Full Name is required.'
     if (!form.phone.trim()) return 'Phone Number is required.'
     if (!form.reason.trim()) return 'Reason for Visit is required.'
-    if (!form.date) return 'Appointment Date is required.'
-    if (!form.time) return 'Appointment Time is required.'
+    if (!slot.doctorId) return 'Select a doctor.'
+    if (!slot.day) return 'Appointment Date is required.'
+    if (!slot.time) return 'Appointment Time is required.'
 
     // Basic phone sanity
     const digits = form.phone.replace(/\D/g, '')
     if (digits.length < 10) return 'Phone Number looks invalid.'
 
-    // Prevent past dates (extra safety; backend also validates)
-    if (form.date < minDate) return 'Please select a future date.'
     return null
   }
 
   async function onSubmit(e) {
     e.preventDefault()
     setError(null)
-    setSuccess(null)
 
     const msg = validate()
     if (msg) {
@@ -82,14 +53,17 @@ export default function AppointmentBooking() {
         phone: form.phone.trim(),
         email: form.email.trim() || null,
         reason: form.reason.trim(),
-        doctor: form.doctor.trim() || null,
-        appointment_date: form.date,
-        appointment_time: form.time,
+        doctor_id: Number(slot.doctorId),
+        appointment_date: slot.day,
+        appointment_time: slot.time,
       }
       const created = await createAppointment(payload)
-      setSuccess('Appointment booked successfully.')
-      setTimeout(() => navigate('/appointments', { state: { createdId: created.id } }), 600)
+      navigate('/appointments', { state: { createdId: created.id } })
     } catch (e2) {
+      if (e2.status === 409) {
+        setSlot((previous) => ({ ...previous, time: '' }))
+        setRefreshKey((previous) => previous + 1)
+      }
       setError(e2?.message || 'Failed to submit appointment.')
     } finally {
       setSubmitting(false)
@@ -97,13 +71,12 @@ export default function AppointmentBooking() {
   }
 
   return (
-    <div className='mx-auto max-w-screen-2xl px-4 pb-16'>
-      <div className='rounded-3xl bg-white p-8 shadow-sm ring-1 ring-slate-200'>
+    <div className='mx-auto max-w-7xl px-4 pb-8'>
+      <div className='rounded-3xl bg-white p-5 shadow-sm ring-1 ring-slate-200 sm:p-8'>
         <div className='flex flex-wrap items-end justify-between gap-4'>
           <div>
-            <div className='text-xs font-semibold tracking-widest text-sky-700'>APPOINTMENT</div>
-            <h1 className='mt-2 text-3xl font-semibold tracking-tight text-slate-900'>Book an appointment</h1>
-            <p className='mt-2 text-sm text-slate-600'>Fill in the details below. We’ll confirm your booking shortly.</p>
+            <h1 className='text-3xl font-semibold tracking-tight text-slate-900'>Book an appointment</h1>
+            <p className='mt-2 text-sm text-slate-600'>Enter your visit details and choose a date and time.</p>
           </div>
           <button
             type='button'
@@ -149,16 +122,6 @@ export default function AppointmentBooking() {
             />
           </label>
 
-          <label className='grid gap-2'>
-            <span className='text-sm font-semibold text-slate-900'>Specific Doctor (optional)</span>
-            <input
-              value={form.doctor}
-              onChange={(e) => update('doctor', e.target.value)}
-              className='rounded-2xl bg-white px-4 py-3 text-sm ring-1 ring-slate-200 outline-none focus:ring-2 focus:ring-sky-400'
-              placeholder='e.g. Dr. Sharma'
-            />
-          </label>
-
           <label className='grid gap-2 lg:col-span-2'>
             <span className='text-sm font-semibold text-slate-900'>Reason for Visit *</span>
             <textarea
@@ -169,32 +132,7 @@ export default function AppointmentBooking() {
             />
           </label>
 
-          <label className='grid gap-2'>
-            <span className='text-sm font-semibold text-slate-900'>Appointment Date *</span>
-            <input
-              value={form.date}
-              onChange={(e) => update('date', e.target.value)}
-              type='date'
-              min={minDate}
-              className='rounded-2xl bg-white px-4 py-3 text-sm ring-1 ring-slate-200 outline-none focus:ring-2 focus:ring-sky-400'
-            />
-          </label>
-
-          <label className='grid gap-2'>
-            <span className='text-sm font-semibold text-slate-900'>Appointment Time *</span>
-            <select
-              value={form.time}
-              onChange={(e) => update('time', e.target.value)}
-              className='rounded-2xl bg-white px-4 py-3 text-sm ring-1 ring-slate-200 outline-none focus:ring-2 focus:ring-sky-400'
-            >
-              <option value=''>Select a time slot</option>
-              {TIME_SLOTS.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-          </label>
+          <DoctorSlotFields {...slot} onChange={setSlot} refreshKey={refreshKey} />
 
           {error ? (
             <div className='lg:col-span-2 rounded-2xl bg-rose-50 p-4 text-sm font-semibold text-rose-700 ring-1 ring-rose-100'>
@@ -202,16 +140,10 @@ export default function AppointmentBooking() {
             </div>
           ) : null}
 
-          {success ? (
-            <div className='lg:col-span-2 rounded-2xl bg-emerald-50 p-4 text-sm font-semibold text-emerald-700 ring-1 ring-emerald-100'>
-              {success}
-            </div>
-          ) : null}
-
           <div className='lg:col-span-2 flex items-center justify-end gap-3'>
             <button
               type='submit'
-              disabled={submitting}
+              disabled={submitting || !slot.time}
               className='rounded-full bg-sky-500 px-6 py-3 text-sm font-semibold text-white shadow-sm hover:bg-sky-600 disabled:cursor-not-allowed disabled:opacity-60'
             >
               {submitting ? 'Submitting…' : 'Submit Appointment'}

@@ -1,37 +1,18 @@
-import threading
-import time
-import uuid
-from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 
-from api.heartbeat_service import run_heartbeat_capture
-from api.frame_session import sessions
-from api.db import init_db
+from api.frame_session import CAPTURE_TIMEOUT_SEC, sessions
+from api.db import get_db, init_db
 from api.appointments import router as appointments_router
-
-
-class HeartbeatStartRequest(BaseModel):
-    duration_sec: float = Field(default=15.0, ge=5.0, le=60.0)
-    camera_index: int = Field(default=0, ge=0, le=5)
-
-
-class HeartbeatStartResponse(BaseModel):
-    job_id: str
-    status: str
-
-
-class HeartbeatResultResponse(BaseModel):
-    job_id: str
-    status: str
-    bpm: Optional[float] = None
-    message: Optional[str] = None
-    plot_png_base64: Optional[str] = None
-    series: Optional[Dict[str, Any]] = None
-    error: Optional[str] = None
+from api.auth import current_patient, router as auth_router
+from api.doctors import router as doctors_router
+from api.models import Patient, PulseScan
 
 
 app = FastAPI(title="Heartbeat API", version="1.0.0")
@@ -46,24 +27,21 @@ app.add_middleware(
 
 init_db()
 app.include_router(appointments_router)
-
-_executor = ThreadPoolExecutor(max_workers=1)  # single camera session at a time
-_camera_lock = threading.Lock()
-_jobs: Dict[str, Future] = {}
-_job_meta: Dict[str, Dict[str, Any]] = {}
-
+app.include_router(auth_router)
+app.include_router(doctors_router)
 
 @app.get("/health")
 def health() -> Dict[str, str]:
     return {"status": "ok"}
 
 class HeartbeatSessionStartRequest(BaseModel):
-    duration_sec: float = Field(default=12.0, ge=5.0, le=30.0)
+    duration_sec: float = Field(default=12.0, ge=10.0, le=CAPTURE_TIMEOUT_SEC)
 
 
 class HeartbeatSessionStartResponse(BaseModel):
     session_id: str
     status: str
+    capture_timeout_sec: float
 
 
 class HeartbeatSessionFrameResponse(BaseModel):
@@ -71,6 +49,8 @@ class HeartbeatSessionFrameResponse(BaseModel):
     progress: float
     bpm: float
     heart_status: str
+    twin: Optional[Dict[str, Any]] = None
+    quality: Optional[Dict[str, Any]] = None
 
 
 class HeartbeatSessionFinishResponse(BaseModel):
@@ -81,25 +61,37 @@ class HeartbeatSessionFinishResponse(BaseModel):
     plot_png_base64: Optional[str] = None
     stats: Dict[str, Any]
     series: Optional[Dict[str, Any]] = None
+    twin: Optional[Dict[str, Any]] = None
+    quality: Optional[Dict[str, Any]] = None
 
 
 @app.post("/api/heartbeat/session/start", response_model=HeartbeatSessionStartResponse)
-def start_session(req: HeartbeatSessionStartRequest) -> HeartbeatSessionStartResponse:
+def start_session(req: HeartbeatSessionStartRequest, patient: Patient = Depends(current_patient), db: Session = Depends(get_db)) -> HeartbeatSessionStartResponse:
     try:
-        sess = sessions.create(duration_sec=req.duration_sec)
-        return HeartbeatSessionStartResponse(session_id=sess.session_id, status="running")
+        sess = sessions.create(duration_sec=req.duration_sec, patient_id=patient.id)
     except Exception as e:
-        print(f"Error creating session: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to initialize heartbeat session: {str(e)}")
+        raise HTTPException(500, "Failed to initialize heartbeat session.") from e
+    db.add(PulseScan(id=sess.session_id, patient_id=patient.id))
+    try:
+        db.commit()
+    except Exception:
+        sessions.delete(sess.session_id)
+        raise
+    return HeartbeatSessionStartResponse(session_id=sess.session_id, status="running", capture_timeout_sec=CAPTURE_TIMEOUT_SEC)
 
 
 @app.post("/api/heartbeat/session/{session_id}/frame", response_model=HeartbeatSessionFrameResponse)
-async def push_frame(session_id: str, frame: UploadFile = File(...)) -> HeartbeatSessionFrameResponse:
+async def push_frame(
+    session_id: str,
+    frame: UploadFile = File(...),
+    capture_time: Optional[float] = Form(default=None, ge=0, le=120),
+    patient: Patient = Depends(current_patient),
+) -> HeartbeatSessionFrameResponse:
     if not frame.content_type or "image" not in frame.content_type:
         raise HTTPException(status_code=400, detail="Frame must be an image.")
     data = await frame.read()
     try:
-        payload = sessions.process_frame(session_id, data)
+        payload = sessions.process_frame(session_id, data, capture_time, patient_id=patient.id)
         return HeartbeatSessionFrameResponse(**payload)
     except KeyError:
         raise HTTPException(status_code=404, detail="Session not found.")
@@ -108,48 +100,52 @@ async def push_frame(session_id: str, frame: UploadFile = File(...)) -> Heartbea
 
 
 @app.post("/api/heartbeat/session/{session_id}/finish", response_model=HeartbeatSessionFinishResponse)
-def finish_session(session_id: str) -> HeartbeatSessionFinishResponse:
+def finish_session(session_id: str, patient: Patient = Depends(current_patient), db: Session = Depends(get_db)) -> HeartbeatSessionFinishResponse:
+    scan = db.get(PulseScan, session_id)
+    if not scan or scan.patient_id != patient.id or scan.outcome == "interrupted":
+        raise HTTPException(404, "Session not found.")
+    if scan.result is not None:
+        return HeartbeatSessionFinishResponse(**scan.result)
     try:
-        payload = sessions.finish(session_id)
-        return HeartbeatSessionFinishResponse(**payload)
+        payload = sessions.finish(session_id, patient_id=patient.id)
     except KeyError:
-        raise HTTPException(status_code=404, detail="Session not found.")
+        raise HTTPException(404, "Session not found.")
+    summary = {key: value for key, value in payload.items() if key not in ("plot_png_base64", "series")}
+    saved = db.execute(update(PulseScan).where(
+        PulseScan.id == session_id, PulseScan.patient_id == patient.id, PulseScan.outcome == "running",
+    ).values(finished_at=datetime.utcnow(), outcome="completed" if payload["bpm"] > 0 else "no_reading",
+             result=summary))
+    db.commit()
+    sessions.delete(session_id)
+    if saved.rowcount != 1:
+        db.refresh(scan)
+        if scan.result is None:
+            raise HTTPException(409, "This scan has been interrupted.")
+        return HeartbeatSessionFinishResponse(**scan.result)
+    return HeartbeatSessionFinishResponse(**payload)
 
 
-@app.post("/api/heartbeat/start", response_model=HeartbeatStartResponse)
-def start_heartbeat(req: HeartbeatStartRequest) -> HeartbeatStartResponse:
-    if _camera_lock.locked():
-        raise HTTPException(status_code=409, detail="Heartbeat capture already running.")
-
-    job_id = str(uuid.uuid4())
-    _job_meta[job_id] = {"created_at": time.time()}
-
-    def _run() -> Dict[str, Any]:
-        with _camera_lock:
-            res = run_heartbeat_capture(duration_sec=req.duration_sec, camera_index=req.camera_index)
-            return {
-                "bpm": res.bpm,
-                "message": res.message,
-                "plot_png_base64": res.plot_png_base64,
-                "series": res.series,
-            }
-
-    _jobs[job_id] = _executor.submit(_run)
-    return HeartbeatStartResponse(job_id=job_id, status="running")
+@app.delete("/api/heartbeat/session/{session_id}", status_code=204)
+def stop_session(session_id: str, patient: Patient = Depends(current_patient), db: Session = Depends(get_db)):
+    stopped = db.execute(update(PulseScan).where(
+        PulseScan.id == session_id, PulseScan.patient_id == patient.id, PulseScan.outcome == "running",
+    ).values(outcome="interrupted", finished_at=datetime.utcnow()))
+    db.commit()
+    if stopped.rowcount:
+        sessions.delete(session_id)
 
 
-@app.get("/api/heartbeat/{job_id}", response_model=HeartbeatResultResponse)
-def get_heartbeat(job_id: str) -> HeartbeatResultResponse:
-    fut = _jobs.get(job_id)
-    if not fut:
-        raise HTTPException(status_code=404, detail="Job not found.")
-
-    if not fut.done():
-        return HeartbeatResultResponse(job_id=job_id, status="running")
-
-    try:
-        payload = fut.result()
-        return HeartbeatResultResponse(job_id=job_id, status="done", **payload)
-    except Exception as e:
-        return HeartbeatResultResponse(job_id=job_id, status="error", error=str(e))
-
+@app.get("/api/heartbeat/history")
+def scan_history(patient: Patient = Depends(current_patient), db: Session = Depends(get_db)):
+    rows = db.scalars(select(PulseScan).where(PulseScan.patient_id == patient.id).order_by(PulseScan.started_at.desc(), PulseScan.id))
+    stale_before = datetime.utcnow() - timedelta(seconds=120)
+    return [{
+        "id": scan.id,
+        "started_at": scan.started_at.replace(tzinfo=timezone.utc).isoformat(),
+        "outcome": "interrupted" if scan.outcome == "running" and scan.started_at < stale_before else scan.outcome,
+        "bpm": scan.result["bpm"] or None if scan.result else None,
+        "heart_status": scan.result["heart_status"] if scan.result else None,
+        "duration_sec": scan.result["stats"]["capture_duration_sec"] if scan.result else None,
+        "message": scan.result["message"] if scan.result else None,
+        "quality": scan.result.get("quality") if scan.result else None,
+    } for scan in rows]

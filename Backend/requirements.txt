@@ -1,8 +1,11 @@
 fastapi
+python-multipart
+PyJWT
+email-validator
 uvicorn[standard]
 pydantic
 numpy
-opencv-python
+opencv-python>=4.5,<5
 matplotlib
 sqlalchemy
 

@@ -1,511 +1,226 @@
-# 🩺 Smart Healthcare Management System
+# VitalLink
 
-> **An AI-powered Healthcare Management Platform built on Real-time Face Detection, delivering contactless Heartbeat Monitoring and Doctor Appointment Management.**
+### Webcam-based pulse scans and patient appointment management
 
-[![React](https://img.shields.io/badge/React-19-blue?logo=react)](https://react.dev/)
-[![Vite](https://img.shields.io/badge/Vite-8-purple?logo=vite)](https://vitejs.dev/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-Python-green?logo=fastapi)](https://fastapi.tiangolo.com/)
-[![OpenCV](https://img.shields.io/badge/OpenCV-Computer%20Vision-blue?logo=opencv)](https://opencv.org/)
-[![Haar Cascade](https://img.shields.io/badge/Haar%20Cascade-Face%20Detection-red)](https://docs.opencv.org/4.x/db/d28/tutorial_cascade_classifier.html)
-[![Python](https://img.shields.io/badge/Python-3.x-yellow?logo=python)](https://python.org/)
-[![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+VitalLink is a patient portal for estimating pulse from subtle forehead colour changes captured by a laptop webcam. Patients can review scan history, see capture-quality guidance, and book appointments with heart-care specialists.
 
-A modern healthcare platform whose core is a **real-time face detection engine**. Faces are located in the live camera feed, tracked frame to frame, and used to isolate the forehead region from which the heart rate is estimated — entirely contactless. Alongside this, the platform provides a seamless experience for booking and managing doctor appointments.
+> **Research prototype:** VitalLink is not a medical device. A webcam pulse estimate is not a diagnosis and does not measure blood pressure, oxygen saturation, or heart rhythm. Do not use it for emergencies or treatment decisions.
 
----
-
-# 🌟 Overview
-
-The Smart Healthcare Management System is designed to improve accessibility to healthcare services by integrating two essential modules into one platform.
-
-- 🙂 Real-time Face Detection & Multi-Face Tracking
-- ❤️ Contactless Heartbeat Estimation from the detected face
-- 🏥 Doctor Appointment Booking & Management
-
-Detecting Heartbeat per sec by face detection is the foundation of the health module: no face, no signal. Every heart rate reading begins with locating and locking onto a face.
-
-The frontend is built with **React + Vite**, while the backend uses **FastAPI**, enabling fast API responses and scalable architecture.
+![React](https://img.shields.io/badge/React-19-149eca?logo=react&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-8-646cff?logo=vite&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?logo=python&logoColor=white)
+![OpenCV](https://img.shields.io/badge/OpenCV-4.x-5c3ee8?logo=opencv&logoColor=white)
 
 ---
 
-# ✨ Key Features
+## Contents
 
-## 🙂 Face Detection & Tracking
+- [What it does](#what-it-does)
+- [How a scan works](#how-a-scan-works)
+- [Technology](#technology)
+- [Run locally](#run-locally)
+- [Doctor directory and demo data](#doctor-directory-and-demo-data)
+- [API overview](#api-overview)
+- [Digital twin and research workflow](#digital-twin-and-research-workflow)
+- [Project layout](#project-layout)
+- [Troubleshooting](#troubleshooting)
+- [Limitations and privacy](#limitations-and-privacy)
 
-- Haar Cascade Face Detection
-- Multi-Face Detection in a Single Frame
-- Per-Face Identity Tracking Across Frames
-- Centroid-Distance Face Matching
-- Automatic Timeout for Faces That Leave the Frame
-- Grayscale + Histogram Equalization Pre-processing
-- Live Face and Forehead Bounding Box Overlays
-- Colour-Coded Labels per Detected Face
+## What it does
 
----
+- **Patient accounts:** Sign up and sign in with JWT-based authentication.
+- **Forehead pulse scan:** Use the configured laptop webcam; scans are available after login.
+- **Capture feedback:** See scan progress and guidance for lighting, face tracking, and signal quality.
+- **Scan history:** Review saved scan attempts, outcomes, and available BPM estimates.
+- **Heart-care directory:** Browse cardiology-related doctors and their available appointment times.
+- **Appointment management:** Book, view, cancel, or reschedule appointments. Patient records are scoped to the signed-in account, and a doctor cannot be double-booked for the same slot.
+- **Digital-twin measurements:** Inspect frame coverage, sample rate, timing variation, signal peak strength, and recent BPM variation during a scan.
 
-## ❤️ AI Heartbeat Detection
+The doctor directory starts empty. Demo profiles are optional and are labelled **Demo** in the app.
 
-- Forehead Region Extracted from Each Detected Face
-- Real-time Heart Rate Monitoring
-- Camera-based Pulse Detection
-- Live Frame Processing
-- Per-Face BPM Results
-- Session-based Detection
-- FastAPI Background Processing
-
----
-
-## 🏥 Appointment Management
-
-- Book Doctor Appointments
-- View All Appointments
-- Manage Scheduled Visits
-- Dashboard for Appointment Tracking
-
----
-
-## 💻 Frontend Features
-
-- Modern Responsive UI
-- React Router Navigation
-- Live Camera Scan Modal
-- Real-time API Integration
-- Interactive Components
-- Clean Healthcare Dashboard
-
----
-
-## ⚡ Backend Features
-
-- RESTful FastAPI APIs
-- OpenCV Face Detection Pipeline
-- Multi-Face Tracker Management
-- SQLAlchemy Database
-- Modular API Structure
-- Background Task Processing
-
----
-
-# 🛠 Tech Stack
-
-| Category | Technologies |
-|-----------|--------------|
-| Frontend | React 19, Vite, React Router |
-| Styling | Tailwind CSS 4 |
-| Backend | FastAPI |
-| Language | Python |
-| Database | SQLite + SQLAlchemy |
-| Computer Vision | OpenCV |
-| Face Detection | Haar Cascade Classifier |
-| Face Tracking | Centroid Distance Matching |
-| Signal Processing | FFT, Hamming Window |
-| Data Processing | NumPy |
-| Visualization | Matplotlib |
-| Testing | PyTest |
-
----
-
-# 🏗 System Architecture
+## How a scan works
 
 ```mermaid
-graph TD
-
-User --> ReactFrontend
-
-ReactFrontend --> AppointmentAPI
-
-ReactFrontend --> HeartbeatAPI
-
-AppointmentAPI --> Database
-
-HeartbeatAPI --> CameraFrames
-
-CameraFrames --> FaceDetection
-
-FaceDetection --> FaceTracking
-
-FaceTracking --> ForeheadROI
-
-ForeheadROI --> SignalProcessing
-
-SignalProcessing --> Results
+flowchart LR
+    A[Laptop webcam] --> B[Browser samples frames]
+    B --> C[FastAPI session]
+    C --> D[OpenCV face tracking]
+    D --> E[Forehead region]
+    E --> F[Colour signal over time]
+    F --> G[Windowing and FFT]
+    G --> H[BPM estimate and quality feedback]
+    H --> I[Patient scan history]
 ```
 
----
+1. The browser requests the configured laptop camera and sends timestamped image frames to the local API.
+2. OpenCV detects and tracks a face, then the processor samples the forehead region.
+3. The signal is detrended and windowed; a frequency peak in the supported pulse band is converted to an estimated BPM.
+4. The scan service evaluates usable capture and signal quality. If the signal is insufficient, it returns a retake reason instead of inventing a reading.
 
-# 🔄 Application Workflow
+The camera feed is processed for the active scan. The database stores scan summaries and quality information, not the raw webcam frames.
 
-```mermaid
-sequenceDiagram
+## Technology
 
-participant User
-participant Frontend
-participant FastAPI
-participant FaceDetector
-participant Database
+| Area | Stack |
+| --- | --- |
+| Web app | React 19, Vite 8, React Router, Tailwind CSS 4 |
+| API | FastAPI, Pydantic, Uvicorn |
+| Persistence | SQLite, SQLAlchemy |
+| Authentication | JWT bearer tokens, password hashing |
+| Vision and signal processing | OpenCV 4, NumPy, FFT, Matplotlib |
+| Scan quality | Timestamp-aware capture measurements and an optional trained adaptive stopping model |
 
-User->>Frontend: Open Application
+## Run locally
 
-Frontend->>FastAPI: API Request
+You need Python 3.10 or newer, Node.js with npm, and a laptop webcam. Open the app at `localhost` in Chrome or Edge and allow camera access.
 
-alt Heartbeat Detection
+### 1. Start the backend
 
-FastAPI->>FaceDetector: Send Camera Frames
+In PowerShell, from the repository root:
 
-FaceDetector->>FaceDetector: Detect and Track Faces
-
-FaceDetector->>FaceDetector: Extract Forehead Region
-
-FaceDetector-->>FastAPI: Face Boxes and Heart Rate
-
-FastAPI-->>Frontend: Results
-
-else Appointment Booking
-
-FastAPI->>Database: Store Appointment
-
-Database-->>FastAPI: Success
-
-FastAPI-->>Frontend: Confirmation
-
-end
+```powershell
+cd Backend
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn api.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
----
+The API documentation is at [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs), and its health endpoint is [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health).
 
-# ⚙️ How It Works
+### 2. Start the frontend
 
-## 🙂 Face Detection Pipeline
+Open a second terminal at the repository root:
 
-1. Camera frame is converted to grayscale.
-
-2. Histogram equalization normalizes lighting.
-
-3. Haar Cascade classifier scans the frame.
-
-4. Multi-scale detection returns all face rectangles.
-
-5. Regions below the minimum size are rejected.
-
-6. Each face rectangle is drawn on the output frame.
-
----
-
-## 🎯 Face Tracking
-
-1. Detected faces are matched to existing trackers.
-
-2. Matching uses distance between face centers.
-
-3. Matched faces keep their existing face ID.
-
-4. Unmatched faces receive a new tracker and colour.
-
-5. Faces missing beyond the timeout are removed.
-
-6. Each tracked face maintains its own signal buffer.
-
----
-
-## ❤️ Heartbeat Detection Module
-
-1. User starts heartbeat scan.
-
-2. Camera captures live frames.
-
-3. Frames are sent to FastAPI.
-
-4. Face detection locates every face.
-
-5. Forehead region is derived from the face box.
-
-6. Mean colour intensity is sampled per frame.
-
-7. Signal is interpolated, windowed and detrended.
-
-8. FFT extracts the dominant frequency.
-
-9. Peak within the valid BPM band becomes the heart rate.
-
-10. Heart rate is returned to frontend per face.
-
----
-
-## 🏥 Appointment Module
-
-1. User selects doctor.
-
-2. Chooses appointment details.
-
-3. Request is sent to backend.
-
-4. Appointment is stored in database.
-
-5. Dashboard displays appointment history.
-
----
-
-# 📁 Folder Structure
-
-```text
-Healthcare-Management-System
-│
-├── Frontend
-│   ├── src
-│   │   ├── api
-│   │   ├── components
-│   │   ├── pages
-│   │   ├── sections
-│   │   ├── App.jsx
-│   │   └── main.jsx
-│   │
-│   ├── public
-│   └── package.json
-│
-├── Backend
-│   ├── api
-│   │   ├── appointments.py
-│   │   ├── heartbeat_service.py
-│   │   ├── frame_session.py
-│   │   ├── db.py
-│   │   ├── models.py
-│   │   └── main.py
-│   │
-│   ├── lib
-│   │   ├── processors.py
-│   │   ├── device.py
-│   │   └── interface.py
-│   │
-│   ├── tests
-│   ├── haarcascade_frontalface_alt.xml
-│   ├── get_pulse.py
-│   ├── requirements.txt
-│   └── app.db
-│
-└── README.md
-```
-
----
-
-# 📂 Folder Explanation
-
-## 📁 Frontend
-
-Contains the React application.
-
-### api/
-
-Handles API communication with FastAPI.
-
-### components/
-
-Reusable UI components.
-
-Examples:
-
-- Heartbeat Checker
-- Scan Modal
-- Results Component
-
-### pages/
-
-Application pages.
-
-- Appointment Booking
-- Appointment Dashboard
-
-### sections/
-
-Landing page UI
-
-- Hero
-- Navbar
-- Doctors
-- Footer
-
----
-
-## 📁 Backend
-
-Contains FastAPI server.
-
-### api/
-
-REST APIs for
-
-- Face Detection Scan
-- Heartbeat Detection
-- Appointments
-- Database
-- Session Management
-
-### lib/
-
-Core face detection and pulse processing algorithms.
-
-- processors.py — face detector, face trackers, BPM estimation
-- device.py — camera access and frame capture
-- interface.py — display and drawing helpers
-
-### haarcascade_frontalface_alt.xml
-
-Pre-trained Haar Cascade model used to detect frontal faces.
-
-### tests/
-
-Unit testing modules.
-
----
-
-# 📡 API Modules
-
-## 🙂 Face Detection APIs
-
-- Start Face Detection Session
-- Stream Camera Frames
-- Return Detected Face Regions
-- Track Faces Across Frames
-
----
-
-## ❤️ Heartbeat APIs
-
-- Start Heartbeat Scan
-- Process Frames
-- Get Heartbeat Result
-- Manage Detection Session
-
----
-
-## 🏥 Appointment APIs
-
-- Create Appointment
-- View Appointments
-- Update Appointment
-- Delete Appointment
-
----
-
-# 🚀 Installation
-
-## Clone Repository
-
-```bash
-git clone https://github.com/anishkumar51555/Healthcare-Management-System.git
-```
-
-## Frontend
-
-```bash
+```powershell
 cd Frontend
-npm install
+npm ci
 npm run dev
 ```
 
-Runs on
+Open the local URL printed by Vite, usually [http://localhost:5173](http://localhost:5173). Create a patient account or sign in before scanning or booking appointments.
 
+### Camera access
+
+The scan requests the browser's user-facing camera, then prefers a camera whose device label identifies it as built-in. If the browser does not expose a recognizable built-in camera, it uses the system's default user-facing camera. The app has no camera picker. On first use, the browser prompts for camera permission.
+
+If a deployment needs a specific camera, optionally set `Frontend/.env.local` to its exact browser device label:
+
+```dotenv
+VITE_LAPTOP_CAMERA_LABEL=Your laptop camera label
 ```
-http://localhost:5173
+
+Restart Vite after changing the label. Allow camera access for the local site in browser settings; if device names are hidden before permission is granted, allow access and retry.
+
+### JWT secret for development
+
+For a stable login across backend restarts, set a private secret in the same PowerShell terminal before starting Uvicorn:
+
+```powershell
+$env:JWT_SECRET = (py -3 -c "import secrets; print(secrets.token_urlsafe(48))")
 ```
+
+Without `JWT_SECRET`, the API creates a temporary signing secret at startup, so existing tokens stop working after a restart. Never commit a real secret to Git.
+
+The default SQLite database is `Backend/app.db`; it is created or updated when the API starts.
+
+## Doctor directory and demo data
+
+### Add demo profiles
+
+For a local presentation, open a terminal at `Backend` and run:
+
+```powershell
+.\.venv\Scripts\python.exe seed_demo_doctors.py
+```
+
+This opt-in script adds 11 fictional, heart-care-related profiles with different weekly schedules. They are clearly marked as demo profiles and should not be presented as real clinicians.
+
+### Add a clinic doctor
+
+An operator can add a verified directory entry and its weekly working hours:
+
+```powershell
+.\.venv\Scripts\python.exe add_doctor.py `
+  --registration "REGISTRATION-ID" `
+  --name "Doctor Name" `
+  --specialty "Cardiology" `
+  --days mon tue wed thu fri `
+  --opens 09:00 `
+  --closes 17:00
+```
+
+Replace the example details with the clinic's actual information. Hours use IST and must align to 30-minute boundaries. Appointment slots are 30 minutes; availability is checked by the API and a database constraint protects against overlapping bookings.
+
+## API overview
+
+Interactive request schemas are available at `/docs` while the backend is running.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/auth/signup` | Create a patient account |
+| `POST` | `/api/auth/login` | Sign in and receive a JWT |
+| `GET` | `/api/auth/me` | Get the signed-in patient |
+| `POST` | `/api/heartbeat/session/start` | Start an authenticated scan |
+| `POST` | `/api/heartbeat/session/{id}/frame` | Submit a timestamped camera frame |
+| `POST` | `/api/heartbeat/session/{id}/finish` | Finalize and save the scan summary |
+| `DELETE` | `/api/heartbeat/session/{id}` | Stop an active scan |
+| `GET` | `/api/heartbeat/history` | List the patient's scan history |
+| `GET` | `/api/doctors` | List the doctor directory |
+| `GET` | `/api/doctors/{id}/slots?day=YYYY-MM-DD` | List available 30-minute slots |
+| `POST` | `/api/appointments` | Book an appointment |
+| `GET` | `/api/appointments`, `/upcoming`, `/history` | View patient appointments |
+| `PATCH` | `/api/appointments/{id}/cancel` | Cancel an appointment |
+| `PATCH` | `/api/appointments/{id}/reschedule` | Reschedule an appointment |
+
+Except for signup, login, and health checks, patient API routes require a valid bearer token.
+
+## Digital twin and research workflow
+
+Each scan produces timestamped measurements describing capture and signal quality. If a trained quality classifier is explicitly configured through `PULSE_TWIN_MODEL`, the scan can use an adaptive stopping decision. No trained model, participant recordings, or clinical accuracy claims are bundled with this repository; without a model, the API uses its fixed scan policy.
+
+For offline experiments and benchmark instructions, see [Backend/README.md](Backend/README.md) and `Backend/pulse_twin_benchmark.py`. Research evaluations should use consented recordings and a time-aligned reference, keep participants separated between training and test splits, and report both accepted-scan coverage and BPM error.
+
+## Project layout
+
+```text
+.
+├── Backend/
+│   ├── api/                  # Auth, scans, quality, doctors, appointments
+│   ├── lib/                  # Face tracking and pulse signal processor
+│   ├── tests/                # Backend checks
+│   ├── add_doctor.py         # Add a clinic doctor and work schedule
+│   ├── seed_demo_doctors.py  # Optional fictional demo directory
+│   ├── pulse_twin_benchmark.py
+│   └── requirements.txt
+├── Frontend/
+│   ├── src/api/              # API clients and authentication
+│   ├── src/components/       # Scan, results, and appointment controls
+│   ├── src/pages/            # Authentication, history, appointments
+│   └── src/sections/         # Portal and landing-page sections
+└── README.md
+```
+
+## Troubleshooting
+
+| Issue | What to check |
+| --- | --- |
+| `Address already in use` on port `8000` or `5173` | Stop the other server with `Ctrl+C`, or configure an unused port and update the Vite API proxy if needed. |
+| `CascadeClassifier` missing or scan session returns `500` | Install backend dependencies from `Backend` with `.\.venv\Scripts\python.exe -m pip install -r requirements.txt`; OpenCV 5 is not supported by this project. |
+| Camera unavailable | Use `localhost` in Chrome or Edge, allow the browser camera prompt, close other camera apps, and check the OS default camera or optional `VITE_LAPTOP_CAMERA_LABEL` override. |
+| Doctor dropdown is empty | Run the optional demo seed command or add the clinic's verified doctors. |
+| Login expires after backend restart | Set a stable `JWT_SECRET` before starting the API and sign in again. |
+| Scan requests a retake | Follow the displayed lighting, centering, or capture-quality hint and retry while sitting still. |
+
+## Limitations and privacy
+
+- The BPM is an experimental webcam estimate, not an ECG or clinical measurement.
+- The prototype does not measure blood pressure, oxygen saturation, or diagnose an arrhythmia.
+- Results depend on lighting, camera frame rate, face position, motion, and skin-signal quality.
+- Do not use real patient data in a public demo. The local SQLite database can contain account, scan-summary, and appointment records; protect it and keep it out of public commits.
+- Demo doctor entries are fictional. Clinic listings must be supplied and checked by the deploying organization.
 
 ---
 
-## Backend
-
-```bash
-cd Backend
-pip install -r requirements.txt
-
-uvicorn api.main:app --reload
-```
-
-Runs on
-
-```
-http://localhost:8000
-```
-
----
-
-# 🔐 Environment
-
-Python 3.10+
-
-Node.js 22+
-
-Webcam access is required for face detection.
-
-Good, even lighting improves detection accuracy.
-
----
-
-# 📸 Demo
-
-Recommended video flow (90–120 seconds)
-
-- Landing Page
-- Face Detection Scan
-- Live Face and Forehead Bounding Boxes
-- Multiple Faces Detected Together
-- Heart Rate Results
-- Appointment Booking
-- Appointment Dashboard
-- Backend APIs (Swagger)
-- Database Entries
-
----
-
-# 💡 Future Improvements
-
-- Deep Learning Face Detector (DNN / MediaPipe)
-- Facial Landmark-based ROI Selection
-- Face Recognition for Patient Identity
-- Improved Tracking Under Head Movement
-- User Authentication
-- Doctor Login Portal
-- Patient Dashboard
-- Medical History
-- AI Health Recommendations
-- Email Notifications
-- Video Consultation
-- Cloud Database
-- Docker Deployment
-- CI/CD Pipeline
-
----
-
-# 🤝 Contributing
-
-Contributions are welcome!
-
-1. Fork the repository
-
-2. Create a feature branch
-
-```bash
-git checkout -b feature/new-feature
-```
-
-3. Commit changes
-
-```bash
-git commit -m "Add new feature"
-```
-
-4. Push changes
-
-```bash
-git push origin feature/new-feature
-```
-
-5. Open a Pull Request
-
----
-
-# 📄 License
-
-Distributed under the MIT License.
-
----
-
-If you found this project useful, consider giving it a ⭐.
+**VitalLink — webcam-based pulse screening and patient appointment management.**

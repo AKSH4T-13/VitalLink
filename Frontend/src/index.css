@@ -1,1 +1,78 @@
 @import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  background: #f2f6f5;
+}
+
+.auth-display {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 400;
+}
+
+.scan-graphic {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 56% 65%, #315d3c 0%, #203d2c 29%, transparent 68%);
+}
+
+.scan-graphic::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to right, #c1e6ac21 1px, transparent 1px),
+    linear-gradient(to bottom, #c1e6ac21 1px, transparent 1px);
+  background-size: 27px 27px;
+  mask-image: radial-gradient(ellipse at 56% 65%, black 12%, transparent 72%);
+}
+
+.scan-orbit,
+.scan-graphic-frame,
+.scan-graphic-beam {
+  position: absolute;
+  top: 62%;
+  left: 56%;
+  transform: translate(-50%, -50%);
+}
+
+.scan-orbit {
+  aspect-ratio: 1;
+  border: 1px solid #d8f49d4a;
+  border-radius: 50%;
+}
+
+.scan-orbit-outer { width: min(59%, 320px); border-style: dashed; }
+.scan-orbit-middle { width: min(49%, 263px); }
+.scan-orbit-inner { width: min(34%, 182px); background: #a1dc8420; }
+
+.scan-graphic-frame {
+  --reticle-color: #d8f49d;
+  width: min(38%, 205px);
+  aspect-ratio: 1;
+}
+
+.scan-graphic-beam {
+  width: min(45%, 245px);
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #d8f49d 25% 75%, transparent);
+  box-shadow: 0 0 16px #bcf29385;
+}
+
+.scan-reticle {
+  --corner: linear-gradient(var(--reticle-color, #9deed8) 0 0);
+  background:
+    var(--corner) left top / 17px 2px, var(--corner) left top / 2px 17px,
+    var(--corner) right top / 17px 2px, var(--corner) right top / 2px 17px,
+    var(--corner) left bottom / 17px 2px, var(--corner) left bottom / 2px 17px,
+    var(--corner) right bottom / 17px 2px, var(--corner) right bottom / 2px 17px;
+  background-repeat: no-repeat;
+}
+
+:where(a, button, input, select, textarea):focus-visible {
+  outline: 2px solid #0d9488;
+  outline-offset: 4px;
+}

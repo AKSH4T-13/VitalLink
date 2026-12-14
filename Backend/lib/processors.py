@@ -93,12 +93,12 @@ class FaceTracker:
         if subframe.size == 0:
             return 0.0
             
-        v1 = np.mean(subframe[:, :, 0])
-        v2 = np.mean(subframe[:, :, 1])
-        v3 = np.mean(subframe[:, :, 2])
-        return (v1 + v2 + v3) / 3.
+        # OpenCV frames are BGR. Green is commonly used as the simple rPPG
+        # baseline because facial pulse-related colour variation is prominent
+        # in this channel. Averaging B, G and R can dilute that variation.
+        return float(np.mean(subframe[:, :, 1]))
     
-    def process_frame(self, frame: np.ndarray, gray: np.ndarray, current_time: float) -> None:
+    def process_frame(self, frame: np.ndarray, gray: np.ndarray, current_time: float, *, capture_timed=False) -> None:
         """Process a frame and update BPM calculation"""
         # current_time is already relative to processor's t0, so use it directly
         self.times.append(current_time)
@@ -118,10 +118,13 @@ class FaceTracker:
             processed = np.array(self.data_buffer)
             self.samples = processed.tolist()
             
-            self.fps = float(L) / (self.times[-1] - self.times[0]) if self.times[-1] != self.times[0] else 30.0
+            intervals = L - 1 if capture_timed else L
+            self.fps = intervals / (self.times[-1] - self.times[0]) if self.times[-1] != self.times[0] else 30.0
             
             even_times = np.linspace(self.times[0], self.times[-1], L)
             interpolated = np.interp(even_times, self.times, processed)
+            if capture_timed:
+                interpolated = interpolated - np.mean(interpolated)
             interpolated = np.hamming(L) * interpolated
             interpolated = interpolated - np.mean(interpolated)
             raw = np.fft.rfft(interpolated)
@@ -139,9 +142,22 @@ class FaceTracker:
                 self.freqs = pfreq
                 self.fft = pruned
                 
-                if pruned.size > 0:
+                if pruned.size > 0 and (not capture_timed or np.max(pruned) > 1e-8):
                     idx2 = np.argmax(pruned)
-                    self.bpm = self.freqs[idx2]
+                    peak_bpm = float(self.freqs[idx2])
+                    # The FFT grid is coarse for short webcam windows. Refine
+                    # an interior peak with a local parabolic fit in log power
+                    # so the estimate is not restricted to one FFT bin.
+                    if 0 < idx2 < pruned.size - 1:
+                        log_power = np.log(pruned + np.finfo(float).tiny)
+                        left, center, right = log_power[idx2 - 1:idx2 + 2]
+                        curvature = left - 2.0 * center + right
+                        if abs(curvature) > np.finfo(float).eps:
+                            offset = 0.5 * (left - right) / curvature
+                            offset = float(np.clip(offset, -0.5, 0.5))
+                            if self.freqs.size > 1:
+                                peak_bpm += offset * float(self.freqs[1] - self.freqs[0])
+                    self.bpm = peak_bpm
                 else:
                     self.bpm = 0.0
             else:
@@ -163,6 +179,7 @@ class findFaceGetPulse:
         self.slices: List[List[Any]] = [[0]]
         self.t0 = time.time()
         self.bpm = 0  # Keep for backward compatibility
+        self.active_tracker_id = None
         
         dpath = resource_path("haarcascade_frontalface_alt.xml")
         print(f"Loading cascade from: {dpath}")
@@ -262,8 +279,10 @@ class findFaceGetPulse:
         pylab.savefig("data_fft.png")
         quit()
 
-    def run(self, cam: int) -> None:
-        current_time = time.time() - self.t0
+    def run(self, cam: int, *, capture_time: float | None = None, sample_filter=None) -> None:
+        current_time = time.time() - self.t0 if capture_time is None else capture_time
+        tracking_time = time.time() if capture_time is None else capture_time
+        matches = {}
         self.frame_out = self.frame_in.copy()
         self.gray = cv2.equalizeHist(cv2.cvtColor(self.frame_in,
                                                   cv2.COLOR_BGR2GRAY))
@@ -326,7 +345,7 @@ class findFaceGetPulse:
         # Face tracking mode - process all detected faces
         if len(detected_faces) == 0:
             # No faces detected, remove old trackers that haven't been seen
-            current_time_abs = time.time()
+            current_time_abs = tracking_time
             trackers_to_remove = []
             for tracker_id, tracker in self.face_trackers.items():
                 if current_time_abs - tracker.last_update > self.face_timeout:
@@ -346,8 +365,11 @@ class findFaceGetPulse:
                     # Create new tracker
                     self.face_trackers[tracker_id] = FaceTracker(tracker_id, face_rect, self.buffer_size)
             
+                if capture_time is not None:
+                    self.face_trackers[tracker_id].last_update = tracking_time
+
             # Remove trackers that weren't matched
-            current_time_abs = time.time()
+            current_time_abs = tracking_time
             trackers_to_remove = []
             for tracker_id in self.face_trackers.keys():
                 if tracker_id not in matches:
@@ -379,7 +401,9 @@ class findFaceGetPulse:
         # Process each tracked face
         for tracker_id, tracker in self.face_trackers.items():
             # Process frame for this face
-            tracker.process_frame(self.frame_in, self.gray, current_time)
+            if capture_time is None or tracker_id in matches:
+                if sample_filter is None or sample_filter(self.frame_in, tracker):
+                    tracker.process_frame(self.frame_in, self.gray, current_time, capture_timed=capture_time is not None)
             
             # Draw face rectangle
             x, y, w, h = tracker.face_rect
@@ -409,8 +433,11 @@ class findFaceGetPulse:
                 (text_x, text_y), font, font_scale_bpm, tracker.color, outline_color, text_thickness, outline_thickness)
         
         # Update backward compatibility attributes (use first face's data)
-        if len(self.face_trackers) > 0:
-            first_tracker = list(self.face_trackers.values())[0]
+        active_ids = [tracker_id for tracker_id in self.face_trackers if capture_time is None or tracker_id in matches]
+        if active_ids:
+            self.active_tracker_id = active_ids[0]
+            first_tracker = self.face_trackers[self.active_tracker_id]
+            self.times = first_tracker.times
             self.bpm = first_tracker.bpm
             self.samples = first_tracker.samples
             self.freqs = first_tracker.freqs
@@ -420,6 +447,8 @@ class findFaceGetPulse:
                                       first_tracker.face_rect[0]:first_tracker.face_rect[0] + first_tracker.face_rect[2], 1])]
         else:
             self.bpm = 0
+            self.times = []
+            self.active_tracker_id = None
             self.samples = []
             self.freqs = np.array([])
             self.fft = np.array([])

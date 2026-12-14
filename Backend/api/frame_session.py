@@ -2,7 +2,7 @@ import base64
 import io
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
 import cv2
@@ -13,6 +13,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from lib.processors import findFaceGetPulse
+from api.pulse_twin import MIN_SCAN_SEC, ScanMeasurements, configured_model, scan_decision
+from api.scan_insights import exposure, scan_quality
+
+CAPTURE_TIMEOUT_SEC = 15.0
 
 
 def _make_plot_png_base64(times, samples, freqs_bpm: np.ndarray, fft: np.ndarray) -> Optional[str]:
@@ -61,19 +65,41 @@ class HeartbeatSession:
     created_at: float
     duration_sec: float
     processor: findFaceGetPulse
-    last_bpm: float = 0.0
     frames: int = 0
+    capture_time: Optional[float] = None
+    patient_id: Optional[int] = None
+    measurements: ScanMeasurements = field(default_factory=ScanMeasurements)
+    twin: Optional[Dict[str, Any]] = None
+    lighting: str = "unknown"
+    usable_seconds: float = 0.0
+    last_usable_elapsed: Optional[float] = None
+    usable_frame: bool = False
+    enough_capture: bool = False
+    completed: bool = False
+    last_usable_tracker_id: Optional[int] = None
+    last_usable_lighting: str = "unknown"
+    last_usable_bpm: float = 0.0
+    last_usable_features: Optional[Dict[str, float]] = None
+    signal_times: list[float] = field(default_factory=list)
+    signal_samples: list[float] = field(default_factory=list)
+    signal_freqs: np.ndarray = field(default_factory=lambda: np.array([]))
+    signal_fft: np.ndarray = field(default_factory=lambda: np.array([]))
 
 
 class SessionManager:
     def __init__(self):
         self._sessions: Dict[str, HeartbeatSession] = {}
+        self.model = configured_model()
 
-    def create(self, *, duration_sec: float) -> HeartbeatSession:
+    def create(self, *, duration_sec: float, patient_id: Optional[int] = None) -> HeartbeatSession:
+        now = time.monotonic()
+        for sid, session in list(self._sessions.items()):
+            if now - session.created_at > 120:
+                self.delete(sid)
         sid = str(uuid.uuid4())
         processor = findFaceGetPulse(bpm_limits=[50, 180], data_spike_limit=2500.0, face_detector_smoothness=10.0)
         processor.find_faces = False  # tracking mode (no GUI)
-        sess = HeartbeatSession(session_id=sid, created_at=time.time(), duration_sec=duration_sec, processor=processor)
+        sess = HeartbeatSession(session_id=sid, created_at=now, duration_sec=duration_sec, processor=processor, patient_id=patient_id)
         self._sessions[sid] = sess
         return sess
 
@@ -83,13 +109,20 @@ class SessionManager:
     def delete(self, session_id: str) -> None:
         self._sessions.pop(session_id, None)
 
-    def process_frame(self, session_id: str, jpeg_bytes: bytes) -> Dict[str, Any]:
+    def process_frame(self, session_id: str, jpeg_bytes: bytes, capture_time: Optional[float] = None, *, patient_id: Optional[int] = None) -> Dict[str, Any]:
         sess = self.get(session_id)
-        if not sess:
+        if not sess or sess.patient_id != patient_id:
             raise KeyError("Session not found")
+        if sess.completed:
+            raise ValueError("Scan already ended.")
 
-        now = time.time()
-        elapsed = now - sess.created_at
+        elapsed = time.monotonic() - sess.created_at
+        if capture_time is not None:
+            if sess.frames and (sess.capture_time is None or capture_time <= sess.capture_time):
+                raise ValueError("Capture timestamps must be strictly increasing.")
+            elapsed = capture_time
+        elif sess.capture_time is not None:
+            raise ValueError("Capture timestamp is required for this session.")
 
         arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
         frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
@@ -97,52 +130,112 @@ class SessionManager:
             raise ValueError("Invalid image frame")
 
         sess.processor.frame_in = frame
-        sess.processor.run(0)
+        sess.processor.run(0, capture_time=elapsed, sample_filter=lambda image, tracker: exposure(image, tracker) == "adequate")
+        sess.capture_time = capture_time
 
-        bpm = float(getattr(sess.processor, "bpm", 0.0) or 0.0)
-        if bpm > 0:
-            sess.last_bpm = bpm
+        tracker_id = sess.processor.active_tracker_id
+        sess.lighting = exposure(frame, sess.processor.face_trackers.get(tracker_id))
+        sess.usable_frame = tracker_id is not None and sess.lighting == "adequate"
+        if sess.usable_frame:
+            if sess.last_usable_tracker_id not in (None, tracker_id):
+                # Do not combine signal from different faces in one result.
+                sess.usable_seconds = 0.0
+                sess.last_usable_bpm = 0.0
+                sess.last_usable_lighting = "unknown"
+                sess.last_usable_features = None
+                sess.signal_times = []
+                sess.signal_samples = []
+                sess.signal_freqs = np.array([])
+                sess.signal_fft = np.array([])
+                sess.last_usable_elapsed = elapsed
+            else:
+                if sess.last_usable_elapsed is not None:
+                    # Credit the real time between usable samples. Frame inference can
+                    # take longer than 200 ms on a laptop, so a 0.2 s cap undercounts
+                    # valid capture and prevents otherwise good scans from completing.
+                    sess.usable_seconds += min(0.5, max(0.0, elapsed - sess.last_usable_elapsed))
+                sess.last_usable_elapsed = elapsed
+            sess.last_usable_tracker_id = tracker_id
+        bpm = float(sess.processor.bpm) if sess.usable_frame else 0.0
         sess.frames += 1
 
-        progress = min(1.0, max(0.0, elapsed / sess.duration_sec))
+        features = sess.measurements.update(sess.processor, elapsed)
+        if sess.usable_frame:
+            tracker = sess.processor.face_trackers.get(tracker_id)
+            if tracker is not None:
+                sess.last_usable_bpm = bpm
+                sess.last_usable_lighting = sess.lighting
+                sess.last_usable_features = dict(features)
+                sess.signal_times = list(tracker.times)
+                sess.signal_samples = list(tracker.samples)
+                sess.signal_freqs = np.array(tracker.freqs)
+                sess.signal_fft = np.array(tracker.fft)
+        goal = MIN_SCAN_SEC if self.model else min(7.0, sess.duration_sec)
+        # Keep the last good signal across a brief missed face frame. The processor
+        # clears its public arrays when a frame has no face, even though the scan
+        # already contains enough valid samples to finish.
+        features = sess.last_usable_features or features
+        sample_times = sess.signal_times
+        signal_span = sample_times[-1] - sample_times[0] if len(sample_times) > 1 else 0
+        sess.enough_capture = sess.usable_seconds + 1e-6 >= goal and signal_span >= min(goal, 6.0)
+        quality = scan_quality(sess.lighting, features, bpm, face_visible=tracker_id is not None,
+                               enough_capture=sess.enough_capture)
+        final_quality = scan_quality(sess.last_usable_lighting, features, sess.last_usable_bpm,
+                                     face_visible=sess.last_usable_tracker_id is not None,
+                                     enough_capture=sess.enough_capture, final=True)
+        model_decision, probability = scan_decision(self.model, features, sess.last_usable_bpm, sess.duration_sec)
+        ready = sess.enough_capture and final_quality["status"] == "usable"
+        earliest_finish = 10.0 if self.model else sess.duration_sec
+        if ready and elapsed >= earliest_finish and (self.model is None or model_decision == "finish"):
+            decision = "finish"
+        elif elapsed >= CAPTURE_TIMEOUT_SEC:
+            decision = "retake"
+        else:
+            decision = "extend" if sess.enough_capture else "collect"
+        sess.twin = {
+            "mode": "adaptive" if self.model else "fixed",
+            "decision": decision,
+            "probability": probability,
+            "measurements": features,
+        }
+        sess.completed = decision in ("finish", "retake")
+        progress = 1.0 if decision == "finish" else min(0.99, sess.usable_seconds / goal)
         return {
-            "status": "running" if progress < 1.0 else "done",
+            "status": "done" if sess.completed else "running",
             "progress": progress,
-            "bpm": sess.last_bpm if sess.last_bpm > 0 else bpm,
-            "heart_status": _heart_status(sess.last_bpm if sess.last_bpm > 0 else bpm),
+            "bpm": bpm if not quality["issues"] else 0.0,
+            "heart_status": _heart_status(bpm if not quality["issues"] else 0.0),
+            "twin": sess.twin,
+            "quality": quality,
         }
 
-    def finish(self, session_id: str) -> Dict[str, Any]:
+    def finish(self, session_id: str, *, patient_id: Optional[int] = None) -> Dict[str, Any]:
         sess = self.get(session_id)
-        if not sess:
+        if not sess or sess.patient_id != patient_id:
             raise KeyError("Session not found")
 
-        processor = sess.processor
-        bpm = float(getattr(processor, "bpm", 0.0) or 0.0) or sess.last_bpm
+        bpm = sess.last_usable_bpm if sess.enough_capture else 0.0
+        times = list(sess.signal_times)
+        samples = list(sess.signal_samples)
+        freqs_bpm = np.array(sess.signal_freqs)
+        fft = np.array(sess.signal_fft)
 
-        times = []
-        samples = []
-        freqs_bpm = np.array([])
-        fft = np.array([])
+        retake = sess.twin is not None and sess.twin["decision"] == "retake"
+        quality = scan_quality(sess.last_usable_lighting, sess.twin["measurements"] if sess.twin else None, bpm,
+                               face_visible=sess.last_usable_tracker_id is not None,
+                               enough_capture=sess.enough_capture, final=True)
+        if retake and quality["status"] == "usable":
+            quality = scan_quality(sess.last_usable_lighting, None, 0.0, final=True)
+        if quality["status"] == "retake":
+            bpm = 0.0
+        plot_png_base64 = _make_plot_png_base64(times, samples, freqs_bpm, fft) if bpm > 0 else None
 
-        if getattr(processor, "face_trackers", None):
-            first_tracker = list(processor.face_trackers.values())[0]
-            times = list(getattr(first_tracker, "times", []))
-            samples = list(getattr(first_tracker, "samples", []))
-            freqs_bpm = np.array(getattr(first_tracker, "freqs", np.array([])))
-            fft = np.array(getattr(first_tracker, "fft", np.array([])))
-        else:
-            times = list(getattr(processor, "times", []))
-            samples = list(getattr(processor, "samples", []))
-            freqs_bpm = np.array(getattr(processor, "freqs", np.array([])))
-            fft = np.array(getattr(processor, "fft", np.array([])))
-
-        plot_png_base64 = _make_plot_png_base64(times, samples, freqs_bpm, fft)
-
-        if bpm and bpm > 0:
+        if retake:
+            message = "The scan signal was too weak. Keep your face centered and retake the scan."
+        elif bpm > 0:
             message = "Scan complete."
         else:
-            message = "Scan complete, but BPM could not be estimated. Try better lighting and keep your face still."
+            message = "This scan did not produce a usable pulse estimate."
 
         payload = {
             "status": "done",
@@ -153,11 +246,14 @@ class SessionManager:
             "stats": {
                 "frames_processed": sess.frames,
                 "duration_sec": sess.duration_sec,
+                "capture_duration_sec": sess.capture_time,
+                "usable_capture_sec": sess.usable_seconds,
             },
             "series": {"times": times, "samples": samples},
+            "twin": sess.twin,
+            "quality": quality,
         }
 
-        self.delete(session_id)
         return payload
 
 
